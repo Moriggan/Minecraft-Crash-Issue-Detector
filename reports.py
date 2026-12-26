@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from mod_scan import Inventory
+from repair_plan import LOADERS, violations
 
 MAX_BYTES = 8 * 1024 * 1024
 
@@ -80,7 +81,16 @@ def read_log(path: Path) -> tuple[str, bool]:
 
 def inventory_report(scan: Inventory) -> Report:
     duplicates, missing = scan.duplicates, scan.missing
-    issues = len(duplicates) + len(missing) + len(scan.warnings)
+    problems = set()
+    for loader in LOADERS:
+        mods = {
+            name: meta
+            for name, entries in scan.descriptors.items()
+            for meta in entries
+            if meta.loader == loader
+        }
+        problems.update(violations(mods, "").values())
+    issues = len(duplicates) + len(missing) + len(scan.warnings) + len(problems)
     title = (
         f"{issues} item{'s' if issues != 1 else ''} to review"
         if issues
@@ -88,16 +98,22 @@ def inventory_report(scan: Inventory) -> Report:
     )
     report = Report(
         title,
-        "Checks top-level client mod IDs and required dependencies. Bundled libraries may supply missing IDs. Version ranges and runtime compatibility are not tested.",
+        "Checks top-level client mods, common version ranges and declared conflicts. Bundled libraries may supply missing IDs. Use Auto Fix to preview compatible changes.",
         [
             ("JAR files", str(len(scan.files))),
             ("Mod IDs", str(len(scan.owners))),
             ("Duplicate IDs", str(len(duplicates))),
             ("Unverified dependencies", str(len(missing))),
+            ("Version or mod conflicts", str(len(problems))),
             ("Read warnings", str(len(scan.warnings))),
         ],
         inventory=scan.files,
     )
+    if problems:
+        report.evidence.extend(sorted(problems))
+        report.steps.append(
+            "Review incompatible versions and hard conflicts in Auto Fix, then confirm only the changes you want."
+        )
     if duplicates:
         report.steps.append(
             "In a copy of the instance, keep one compatible version of each duplicate ID and retest."

@@ -15,6 +15,15 @@ QLabel#headline { font-size: 25px; font-weight: 650; }
 QLabel#help { color: #a9bac1; font-size: 14px; }
 QLabel#status { color: #9daeb6; font-size: 13px; }
 QLabel#badge { color: #80e4bb; font-size: 13px; }
+QLabel#filename { font-weight: 600; color: #d6f9ea; }
+QCheckBox { spacing: 9px; padding: 5px 0; font-weight: 600; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #72918c; background: #171f23; border-radius: 4px; }
+QCheckBox::indicator:checked { background: #73e6b5; border: 3px solid #277959; width: 12px; height: 12px; }
+QCheckBox::indicator:hover { border-color: #b2feed; }
+QComboBox { background: #171f23; border: 1px solid #2c393e; border-radius: 8px; padding: 9px; }
+QComboBox QAbstractItemView { selection-background-color: #296851; selection-color: #fff; }
+QProgressBar { border: none; background: #253137; }
+QProgressBar::chunk { background: #73e6b5; }
 QPushButton { background: #253137; border: 1px solid #38474d; border-radius: 7px;
               font-weight: 600; padding: 9px 17px; color: #e8f0f1; }
 QPushButton:hover { background: #304148; border-color: #597179; }

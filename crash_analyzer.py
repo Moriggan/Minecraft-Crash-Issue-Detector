@@ -6,7 +6,7 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import urlencode
 
-from PyQt5.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, pyqtSignal
+from PyQt5.QtCore import Qt, QThreadPool, QUrl, pyqtSignal
 from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QApplication,
@@ -15,6 +15,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QMessageBox,
     QPushButton,
     QShortcut,
     QStackedWidget,
@@ -26,7 +27,10 @@ from PyQt5.QtWidgets import (
 
 from appearance import STYLE, artwork, report_html
 from diagnostics import analyze_log, analyze_path
-from mod_scan import scan_mods
+from jobs import Scan
+from mod_scan import mod_directory, scan_mods
+from repair_dialog import RepairDialog
+from repairs import BACKUPS, read_restore
 from reports import MAX_BYTES, inventory_report
 
 
@@ -53,33 +57,10 @@ def button(text, callback, style=""):
     return widget
 
 
-class Signals(QObject):
-    finished = pyqtSignal(object, str)
-
-
-class Scan(QRunnable):
-    """Run file access and analysis off the UI thread, using only captured inputs."""
-
-    def __init__(self, task):
-        super().__init__()
-        self.task = task
-        self.signals = Signals()
-
-    def run(self):
-        try:
-            result = self.task()
-        except (OSError, ValueError) as error:
-            self.signals.finished.emit(None, str(error))
-        except Exception as error:  # noqa: BLE001 - exceptions must not escape a Qt worker
-            self.signals.finished.emit(
-                None, f"Scan failed ({type(error).__name__}). Try another file or folder."
-            )
-        else:
-            self.signals.finished.emit(result, "")
-
-
 def check_folder(path):
-    return inventory_report(scan_mods(path))
+    report = inventory_report(scan_mods(path))
+    report.mods_folder = mod_directory(path).absolute()
+    return report
 
 
 class ScanPage(QWidget):
@@ -227,7 +208,7 @@ class ScanPage(QWidget):
         self.viewer.setHtml(report_html(report))
         self.viewer.verticalScrollBar().setValue(0)
         self.search.setVisible(bool(report.search))
-        self.related.setVisible(report.mods_folder is not None)
+        self.related.setVisible(not self.mods and report.mods_folder is not None)
         self.pages.setCurrentIndex(1)
         self.status.setText(
             "Review filenames, coordinates and error details before sharing your report."
@@ -301,7 +282,9 @@ class CrashDetector(QWidget):
         header.addWidget(icon)
         header.addWidget(label("Minecraft Crash Detector", "brand"))
         header.addStretch()
-        header.addWidget(label("●  Local analysis", "badge"))
+        self.last_backup = None
+        header.addWidget(button("Restore backup", self.restore_files))
+        header.addWidget(button("Auto Fix", self.auto_fix, "primary"))
         layout.addLayout(header)
 
         self.tabs = QTabWidget()
@@ -320,6 +303,60 @@ class CrashDetector(QWidget):
             shortcut.activated.connect(
                 lambda name=method: getattr(self.tabs.currentWidget(), name)()
             )
+
+    def ready_for_repair(self):
+        if self.log_tab.busy or self.mods_tab.busy:
+            self.tabs.currentWidget().status.setText("Wait for the current scan to finish.")
+            return False
+        return True
+
+    def auto_fix(self):
+        if not self.ready_for_repair():
+            return
+        page = self.tabs.currentWidget()
+        folder = page.report.mods_folder if page.report else None
+        if not folder:
+            choice = QFileDialog.getExistingDirectory(
+                self, "Choose mods folder or instance", str(page.folder)
+            )
+            if not choice:
+                return
+            folder = Path(choice)
+        log = self.log_tab.report
+        facts = (
+            dict(log.facts) if log and (page is self.log_tab or log.mods_folder == folder) else {}
+        )
+        loader = facts.get("Loader", "").partition(" ")[0].lower()
+        self.show_repair(RepairDialog(self, folder, facts.get("Minecraft", ""), loader))
+
+    def restore_files(self):
+        if not self.ready_for_repair():
+            return
+        page = self.tabs.currentWidget()
+        folder = (page.report.mods_folder if page.report else None) or page.folder
+        start = self.last_backup or folder.parent / BACKUPS
+        selected, _ = QFileDialog.getOpenFileName(
+            self, "Choose a dated backup manifest", str(start), "Backup (manifest.json)"
+        )
+        if not selected:
+            return
+        try:
+            restore = read_restore(Path(selected).parent)
+        except (OSError, ValueError, TypeError) as error:
+            warning = QMessageBox(self)
+            warning.setTextFormat(Qt.PlainText)
+            warning.setWindowTitle("Cannot restore backup")
+            warning.setText(str(error))
+            warning.exec_()
+            return
+        self.show_repair(RepairDialog(self, restore.folder, restore=restore))
+
+    def show_repair(self, dialog):
+        dialog.exec_()
+        if dialog.changed:
+            self.last_backup = dialog.backup
+            self.check_instance(dialog.changed)
+        dialog.deleteLater()
 
     def check_instance(self, folder):
         self.tabs.setCurrentWidget(self.mods_tab)

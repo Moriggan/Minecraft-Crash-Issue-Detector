@@ -2,6 +2,7 @@ import os
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
 from crash_analyzer import CrashDetector
+from repair_dialog import RepairDialog
+from repairs import BACKUPS, read_restore
 
 
 class WindowTests(unittest.TestCase):
@@ -113,3 +116,61 @@ class WindowTests(unittest.TestCase):
         self.wait_for_scan(self.window.mods_tab)
         self.assertEqual(self.window.tabs.currentWidget(), self.window.mods_tab)
         self.assertIn("broken.jar", self.window.mods_tab.viewer.toPlainText())
+
+    def test_auto_fix_prefills_target_from_report(self):
+        mods = self.folder / "mods"
+        mods.mkdir()
+        logs = self.folder / "crash-reports"
+        logs.mkdir()
+        (logs / "crash.txt").write_text(
+            "java.lang.VerifyError\nMinecraft Version: 1.20.1\nForge: net.minecraftforge:47.1.0"
+        )
+        self.page.scan_path(self.folder)
+        self.wait_for_scan(self.page)
+        with patch.object(self.window, "show_repair") as show:
+            self.window.auto_fix()
+            dialog = show.call_args.args[0]
+            self.assertEqual(dialog.folder, mods)
+            self.assertEqual(dialog.game.text(), "1.20.1")
+            self.assertEqual(dialog.loader.currentData(), "forge")
+            self.assertFalse((self.folder / BACKUPS).exists())
+
+    def test_offline_review_requires_fresh_approval_and_can_restore(self):
+        mods = self.folder / "mods"
+        mods.mkdir()
+        for name, data in [("a.jar", '{"id":"a","breaks":{"b":"*"}}'), ("b.jar", '{"id":"b"}')]:
+            with zipfile.ZipFile(mods / name, "w") as jar:
+                jar.writestr("fabric.mod.json", data)
+        dialog = RepairDialog(self.window, mods, "1.20.1", "fabric")
+        dialog.show()
+        dialog.online.setChecked(False)
+        with patch("modrinth.Modrinth.identify") as request:
+            dialog.action.click()
+            self.wait_for_scan(dialog)
+            request.assert_not_called()
+        self.assertEqual(len(dialog.boxes), 1)
+        checkbox = dialog.boxes[0][0]
+        self.assertFalse(checkbox.isChecked())
+        checkbox.click()
+        self.assertFalse(dialog.action.isEnabled())
+        dialog.approve.click()
+        self.assertTrue(dialog.action.isEnabled())
+        checkbox.click()
+        self.assertFalse(dialog.approve.isChecked())
+        self.assertFalse((self.folder / BACKUPS).exists())
+        checkbox.click()
+        dialog.approve.click()
+        dialog.action.click()
+        self.wait_for_scan(dialog)
+        self.assertTrue((mods / "b.jar.disabled").exists())
+        self.assertEqual(dialog.changed, mods)
+        undo = RepairDialog(self.window, mods, restore=read_restore(dialog.backup))
+        dialog.close()
+        undo.show()
+        self.assertFalse(undo.action.isEnabled())
+        undo.approve.click()
+        undo.action.click()
+        self.wait_for_scan(undo)
+        self.assertTrue((mods / "b.jar").exists())
+        self.assertFalse((mods / "b.jar.disabled").exists())
+        undo.close()

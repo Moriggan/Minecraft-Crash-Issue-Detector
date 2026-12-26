@@ -20,9 +20,32 @@ Use **Ctrl+O** to open a file or mods folder, **Ctrl+V** to analyze clipboard te
 - Exact missing-class paths in top-level mod JARs when reading a log inside an instance. Finding a class identifies a possible provider. The class may still fail to load.
 - Duplicate IDs, unreadable JARs and potentially missing required dependencies from [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec), [Forge](https://docs.minecraftforge.net/en/1.20.1/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/) metadata. JARs are read as ZIP archives. Their code is never executed.
 
-The mod checker targets client instances. It does not resolve nested JARs, evaluate version ranges or prove that mods can run together. A bundled library can satisfy a dependency that appears missing. Confirm the loader's message before installing anything.
+The checker covers common numeric Fabric predicates, Maven intervals and one level of explicitly bundled Fabric modules, with size limits. Unusual version schemes, loader bridges and embedded libraries may require manual review. Scans cannot establish runtime compatibility.
 
-**Search GitHub** lets you edit and confirm the proposed issue search before opening a browser. Scans do not upload logs or call external APIs. No account or token is needed.
+## Auto Fix
+
+1. Close Minecraft and back up your worlds. Open **Auto Fix**. Choose a client instance or its `mods` folder and confirm the game release and loader. When a crash report identifies them, these fields are filled in for you.
+2. Choose **Preview fixes**. With online matching enabled, this sends JAR SHA-512 hashes, project IDs, the Minecraft version and loader to [Modrinth](https://docs.modrinth.com/api/operations/versionsfromhashes/). The app never uploads JAR contents, file paths or logs. Uncheck Modrinth for an offline review of local conflicts and duplicates.
+3. Review the files and reasons. Select only the changes you want. Disable actions start unchecked. Changing the list clears approval. Confirm that Minecraft is closed, then choose **Back up and apply**.
+4. Test the result with a copy of your world. The app rescans the mods folder after you close the repair dialog.
+
+### Which changes are proposed?
+
+- **Install** adds missing required projects from Modrinth dependency links or a small set of known library IDs. The planner follows required projects of new releases and respects explicit version pins. It skips optional dependencies.
+- **Update** replaces a hash-identified mod when its game version, loader or a supported dependency requirement is incompatible. It looks for a [listed stable release](https://docs.modrinth.com/api/operations/getprojectversions/) for the selected game and loader. Matching builds can be older than your current version. The app never replaces an unmatched file by filename alone.
+- **Disable** changes a conflicting file's extension to `.jar.disabled`. Evidence comes from duplicate IDs, Fabric `breaks`, NeoForge incompatibilities or Modrinth declarations. A stack trace alone never triggers disabling. Ambiguous duplicates and protected dependencies can require manual action.
+
+Availability depends on project metadata. CurseForge-only releases, unrecognized JARs and some complex conflicts may have no automatic fix. No API key is required.
+
+### Backups and restore
+
+Each approved repair first copies **all active top-level mod JARs** into `crash-detector-backups/<timestamp>/originals` beside the mods folder and verifies the copies. Keep enough disk space for a full copy and the selected downloads. Saves, configurations and other instance files are outside this backup.
+
+The app stages downloads from Modrinth's HTTPS CDN, verifies file sizes and SHA-512 digests, and checks mod metadata before applying changes. It stops if the active files changed since preview. A failed file swap triggers rollback. A checksum verifies the downloaded bytes against the listing and cannot establish that third-party code is safe. Only approve mods you trust.
+
+To undo a repair, close Minecraft, select **Restore backup**, open the dated folder's `manifest.json`, review the affected files and confirm. Restore reverses the listed changes and preserves unrelated files. If a changed file has since been edited, automatic restore stops. Keep the backup folder in its original location. An interrupted transaction can also be recovered from its manifest.
+
+**Search GitHub** lets you edit and confirm a proposed issue search before the app opens your browser. Ordinary log and mod scans are offline.
 
 ## Run from source
 
