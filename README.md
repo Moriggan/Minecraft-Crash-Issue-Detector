@@ -1,91 +1,54 @@
-# 🛠️ Minecraft Crash Issue Detector
+# Minecraft Crash Issue Detector
 
-![Python](https://img.shields.io/badge/python-3.8+-blue)
-![License](https://img.shields.io/github/license/Moriggan/Minecraft-Crash-Issue-Detector) 
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Mac-lightgrey)
-<!-- You can update these badge URLs to match your actual GitHub repo -->
+A desktop helper for Minecraft Java Edition. Open a crash report, paste a log, or choose an instance folder to see what failed, the evidence for a likely suspect, and what to try next. The app reads files locally. It never moves mods, changes settings, or edits worlds during a scan.
 
-A fully automated tool to diagnose, scan, and suggest fixes for Minecraft mod crashes.  
-Built with Python + PyQt5, powered by GitHub AI, CurseForge APIs, and smart mod detection.
+## Diagnose a crash
 
----
+1. In **Crash analysis**, drop a `.txt` or `.log` file onto the window. You can also use **Open report**, **Paste log**, or **Choose folder**.
+2. Start with **Check first** when it appears. Compare the exception, stack frame, affected block and coordinates with the listed suspects. The mod where an error surfaced may depend on another mod that triggered it.
+3. Use **Check mods** if the report belongs to an instance with a nearby `mods` folder. You can also open **Mod checker** independently.
+4. Back up the world and test one change at a time in a copy of the instance. **Copy report** and **Save as** export a plain-text summary. Check error messages, filenames and coordinates for personal details before sharing.
 
-## ✨ Features
+Folder scans select the newest `crash-reports/*.txt` or `logs/latest.log` by modification time. If the newer log names a saved crash report in that instance, the app reads that report. Open a file directly to override this selection. When a file exceeds 8 MiB, only the first and last 4 MiB are analyzed.
 
-- 🔍 Scan latest.log and crash report files for crash errors automatically
-- 🧠 AI-based crash issue suggestions from GitHub repositories
-- ⚙️ Detects suspected mods causing crashes
-- 🔄 Fetches known mod conflicts from a live database
-- 🧵 Multi-threaded scanning (no freezing UI)
-- 📦 Mod Compatibility Checker (with conflict suggestions)
-- 🧬 Auto-detects missing classes inside .jar mod files
-- 🛰️ (Coming soon) Auto-resolve mod names via CurseForge API
+Use **Ctrl+O** to open a file or mods folder, **Ctrl+V** to analyze clipboard text on the crash tab, and **Ctrl+S** to save a report. A file or instance path can also be passed as the first argument when starting the app.
 
----
+## What it checks
 
-## 🛡 Requirements
+- Java exceptions and nested causes, loader dependency messages, duplicate mods, mixin failures, memory problems, unsupported class versions and graphics initialization errors.
+- The first relevant mod frame, explicit loader IDs, JAR names, Forge suspect lists, block namespaces and coordinates when available.
+- Exact missing-class paths in top-level mod JARs when reading a log inside an instance. Finding a class identifies a possible provider. The class may still fail to load.
+- Duplicate IDs, unreadable JARs and potentially missing required dependencies from [Fabric](https://wiki.fabricmc.net/documentation:fabric_mod_json_spec), [Forge](https://docs.minecraftforge.net/en/1.20.1/gettingstarted/modfiles/) and [NeoForge](https://docs.neoforged.net/docs/gettingstarted/modfiles/) metadata. JARs are read as ZIP archives. Their code is never executed.
 
-- Python 3.8 or higher
-- Required modules:
-  - PyQt5
-  - requests
+The mod checker targets client instances. It does not resolve nested JARs, evaluate version ranges or prove that mods can run together. A bundled library can satisfy a dependency that appears missing. Confirm the loader's message before installing anything.
 
----
+**Search GitHub** lets you edit and confirm the proposed issue search before opening a browser. Scans do not upload logs or call external APIs. No account or token is needed.
 
-## 📦 Install Dependencies
+## Run from source
 
-Using pip:
+Use Python 3.8 or newer. Development and Windows builds have been tested with Python 3.12. Set up a virtual environment in the repository folder.
 
-```bash
-pip install PyQt5 requests
+```sh
+python -m venv .venv
 ```
 
-Optional: Create and activate a virtual environment:
+Activate with `.venv\Scripts\Activate.ps1` in PowerShell or `source .venv/bin/activate` on macOS or Linux. Then run
 
-```bash
-python -m venv venv
-
-# On Linux/macOS:
-source venv/bin/activate
-
-# On Windows:
-venv\Scripts\activate
+```sh
+python -m pip install -r requirements.txt
+python crash_analyzer.py
 ```
 
----
+## Test and build
 
-## 🖥️ Convert to .exe (for Windows)
-
-Want to share your app with non-Python users? You can bundle it as a standalone Windows executable.
-
-1. Install PyInstaller:
-
-```bash
-pip install pyinstaller
+```sh
+python -m unittest discover -s tests -v
+python -m pip install "pyinstaller>=6.6,<7"
+python -m PyInstaller crash_analyzer.spec
 ```
 
-2. Run the build command (also saved in cmd.txt):
+Build on Windows to produce `dist/crash_analyzer.exe` using the included icon. The tests use synthetic reports and temporary JARs. GUI tests use Qt's offscreen platform.
 
-```bash
-pyinstaller --onefile --noconsole --icon=mod_analyzer.ico crash_analyzer.py
-```
+## License
 
-- --onefile: Bundles everything into a single .exe  
-- --noconsole: Suppresses console (for GUI apps)  
-- --icon: Uses your custom icon  
-
-3. Your compiled app will be located in the dist/ folder.
-
----
-
-## 💬 Credits
-
-- Data fetched using [GitHub](https://github.com/) APIs and [CurseForge](https://curseforge.com/)
-- Minecraft is a trademark of Mojang AB. This tool is not affiliated with Mojang or Microsoft.
-
----
-
-## 📜 License
-
-MIT License  
-Feel free to fork, improve, and contribute!
+[MIT](LICENSE). Minecraft is a trademark of Mojang AB. This independent project is unaffiliated with Mojang or Microsoft.
