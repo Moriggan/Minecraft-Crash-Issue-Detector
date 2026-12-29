@@ -1,305 +1,374 @@
-# --- Minecraft Crash Detector FULL SCRIPT (ALL FEATURES) ---
-import sys, os, re, json, zipfile, traceback, threading, requests, time
+"""Minecraft Crash Detector desktop app."""
+
+import os
+import sys
+from functools import partial
+from pathlib import Path
+from urllib.parse import urlencode
+
+from PyQt5.QtCore import Qt, QThreadPool, QUrl, pyqtSignal
+from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
-    QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QTextEdit,
-    QFileDialog, QLineEdit, QHBoxLayout, QTabWidget
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QShortcut,
+    QStackedWidget,
+    QTabWidget,
+    QTextBrowser,
+    QVBoxLayout,
+    QWidget,
 )
-from PyQt5.QtGui import QTextCursor
-from PyQt5.QtCore import Qt, pyqtSignal
 
-# --- Configuration ---
-GITHUB_TOKEN = "YOUR TOKEN HERE"
-GITHUB_API_URL = "https://api.github.com/search/issues?q="
-LIVE_CONFLICTS_URL = "https://raw.githubusercontent.com/yourusername/mc-mod-conflicts/main/conflicts.json"
-CACHE_FOLDER = ".cache"
-CACHE_EXPIRE_HOURS = {
-    "conflicts": 48,
-    "github_issues": 168,
-    "mod_versions": 24
-}
+from appearance import STYLE, artwork, report_html
+from diagnostics import analyze_log, analyze_path
+from jobs import Scan
+from mod_scan import mod_directory, scan_mods
+from repair_dialog import RepairDialog
+from repairs import BACKUPS, read_restore
+from reports import MAX_BYTES, inventory_report
 
-CRASH_FIX_PATTERNS = {
-    "NullPointerException": "Mod tried to access a null value. Reset configs or remove broken mod.",
-    "ClassNotFoundException": "Missing dependency. Make sure all required mods are installed.",
-    "Mixin apply failed": "A mod Mixin failed. Check for outdated Fabric API or mod conflicts.",
-    "VerifyError": "Bytecode error. Likely coremod patch conflict.",
-}
 
-# --- Cache Manager ---
-def ensure_cache_folder():
-    if not os.path.exists(CACHE_FOLDER):
-        os.makedirs(CACHE_FOLDER)
+def default_folder():
+    if sys.platform == "darwin":
+        folder = Path.home() / "Library/Application Support/minecraft"
+    else:
+        folder = Path(os.getenv("APPDATA") or Path.home()) / ".minecraft"
+    return folder if os.path.isdir(folder) else Path.home()
 
-def cache_path(name):
-    return os.path.join(CACHE_FOLDER, f"{name}.json")
 
-def load_cache(name):
-    try:
-        with open(cache_path(name), "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+def label(text="", style="help"):
+    widget = QLabel(text)
+    widget.setObjectName(style)
+    widget.setTextFormat(Qt.PlainText)
+    return widget
 
-def save_cache(name, data):
-    ensure_cache_folder()
-    with open(cache_path(name), "w", encoding="utf-8") as f:
-        json.dump({"data": data, "timestamp": time.time()}, f)
 
-def is_cache_expired(name, hours):
-    try:
-        with open(cache_path(name), "r", encoding="utf-8") as f:
-            obj = json.load(f)
-            return time.time() - obj.get("timestamp", 0) > hours * 3600
-    except Exception:
-        return True
+def button(text, callback, style=""):
+    widget = QPushButton(text)
+    widget.setObjectName(style)
+    widget.setCursor(Qt.PointingHandCursor)
+    widget.clicked.connect(callback)
+    return widget
 
-def get_cached_data(name):
-    obj = load_cache(name)
-    return obj.get("data", {}) if isinstance(obj, dict) else {}
 
-# --- Conflict Engine ---
-class ConflictEngine:
-    def __init__(self):
-        self.conflict_data = {}
+def check_folder(path):
+    report = inventory_report(scan_mods(path))
+    report.mods_folder = mod_directory(path).absolute()
+    return report
 
-    def load_or_fetch_conflicts(self):
-        if is_cache_expired("conflicts", CACHE_EXPIRE_HOURS["conflicts"]):
-            try:
-                r = requests.get(LIVE_CONFLICTS_URL, timeout=5)
-                if r.status_code == 200:
-                    self.conflict_data = r.json()
-                    save_cache("conflicts", self.conflict_data)
-            except:
-                self.conflict_data = get_cached_data("conflicts")
+
+class ScanPage(QWidget):
+    check_mods = pyqtSignal(object)
+
+    def __init__(self, mods=False):
+        super().__init__()
+        self.mods = mods
+        self.report = None
+        self.busy = False
+        self.folder = default_folder()
+        self.setAcceptDrops(True)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 20, 0, 0)
+        layout.setSpacing(14)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.start_page())
+        self.pages.addWidget(self.results_page())
+        self.status = label(style="status")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.pages)
+        layout.addWidget(self.status)
+        self.reset()
+
+    def start_page(self):
+        panel = QFrame()
+        panel.setObjectName("drop")
+        layout = QVBoxLayout(panel)
+        layout.setSpacing(12)
+        layout.addStretch()
+        icon = label()
+        icon.setPixmap(artwork(128, self.mods))
+        layout.addWidget(icon, alignment=Qt.AlignHCenter)
+        title = "Drop your mods folder here" if self.mods else "Drop a crash report here"
+        hint = (
+            "Check JARs for duplicate IDs, missing dependencies and read errors."
+            if self.mods
+            else "Open a .txt report, a .log file or a Minecraft instance folder."
+        )
+        layout.addWidget(label(title, "headline"), alignment=Qt.AlignHCenter)
+        layout.addWidget(label(hint), alignment=Qt.AlignHCenter)
+        layout.addSpacing(12)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        row.addStretch()
+        if self.mods:
+            row.addWidget(button("Choose mods folder", self.pick_folder, "primary"))
         else:
-            self.conflict_data = get_cached_data("conflicts")
+            row.addWidget(button("Open report", self.pick_file, "primary"))
+            row.addWidget(button("Paste log", self.paste))
+            row.addWidget(button("Choose folder", self.pick_folder))
+        row.addStretch()
+        layout.addLayout(row)
+        layout.addStretch()
+        return panel
 
-    def get_fix(self, modname):
-        return self.conflict_data.get(modname.lower(), {}).get("fix")
+    def results_page(self):
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
+        self.viewer = QTextBrowser()
+        self.viewer.setAcceptDrops(False)
+        self.viewer.setOpenLinks(False)
+        self.viewer.document().setDocumentMargin(14)
+        layout.addWidget(self.viewer)
+        actions = QHBoxLayout()
+        actions.addWidget(button("←  New scan", self.reset, "back"))
+        actions.addStretch()
+        self.related = button("Check mods", self.open_mods)
+        actions.addWidget(self.related)
+        self.search = button("Search GitHub", self.search_issues)
+        actions.addWidget(self.search)
+        actions.addWidget(button("Save as…", self.save))
+        actions.addWidget(button("Copy report", self.copy, "primary"))
+        layout.addLayout(actions)
+        return panel
 
-conflict_engine = ConflictEngine()
-conflict_engine.load_or_fetch_conflicts()
+    def reset(self):
+        self.pages.setCurrentIndex(0)
+        self.report = None
+        self.viewer.clear()
+        self.status.setText(
+            "Choose an instance or its mods folder. Scans are read-only."
+            if self.mods
+            else "Folder scans use the newest crash report or latest.log.    Ctrl+O opens a file.    Ctrl+V pastes a log."
+        )
 
-# --- GitHub AI Engine ---
-class GitHubAIScanner:
-    def __init__(self, token):
-        self.token = token
-        self.cached = get_cached_data("github_issues")
+    def pick_file(self):
+        if self.busy:
+            return
+        if self.mods:
+            self.pick_folder()
+            return
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Open Minecraft log", str(self.folder), "Minecraft logs (*.log *.txt)"
+        )
+        if filename:
+            self.scan_path(Path(filename))
 
-    def search_crash_issue(self, error_line):
-        if error_line in self.cached and not is_cache_expired("github_issues", CACHE_EXPIRE_HOURS["github_issues"]):
-            return self.cached[error_line]
-        headers = {
-            "Authorization": f"token {self.token}",
-            "Accept": "application/vnd.github.v3+json"
-        }
-        query = f'{GITHUB_API_URL}"{error_line}" in:title,body repo:minecraft mod crash'
-        try:
-            r = requests.get(query, headers=headers, timeout=8)
-            if r.status_code == 200:
-                data = r.json()
-                if data.get("items"):
-                    top = data["items"][0]
-                    suggestion = f"{top['title']} → {top['html_url']}"
-                    self.cached[error_line] = suggestion
-                    save_cache("github_issues", self.cached)
-                    return suggestion
-        except Exception:
-            return None
-        return None
+    def pick_folder(self):
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Select mods folder or instance" if self.mods else "Select Minecraft instance",
+            str(self.folder),
+        )
+        if folder:
+            self.scan_path(Path(folder))
 
-ai_engine = GitHubAIScanner(GITHUB_TOKEN)
+    def scan_path(self, path):
+        if self.busy:
+            return
+        self.folder = path
+        if path.suffix.lower() in {".log", ".txt"}:
+            self.folder = path.parent
+        self.start(partial(check_folder if self.mods else analyze_path, path))
 
-# --- GUI Application ---
+    def paste(self):
+        if self.mods or self.busy:
+            return
+        text = QApplication.clipboard().text()
+        if len(text) > MAX_BYTES:
+            self.status.setText("Clipboard text is too large. Open the log as a file instead.")
+            return
+        self.start(partial(analyze_log, text))
+
+    def start(self, task):
+        if self.busy:
+            return
+        self.busy = True
+        self.pages.setEnabled(False)
+        self.status.setText("Reading mod metadata…" if self.mods else "Analyzing crash evidence…")
+        worker = Scan(task)
+        worker.signals.finished.connect(self.finish)
+        QThreadPool.globalInstance().start(worker)
+
+    def finish(self, report, error):
+        self.busy = False
+        self.pages.setEnabled(True)
+        if error:
+            self.reset()
+            self.status.setText(error)
+            return
+        self.report = report
+        self.viewer.setHtml(report_html(report))
+        self.viewer.verticalScrollBar().setValue(0)
+        self.search.setVisible(bool(report.search))
+        self.related.setVisible(not self.mods and report.mods_folder is not None)
+        self.pages.setCurrentIndex(1)
+        self.status.setText(
+            "Review filenames, coordinates and error details before sharing your report."
+        )
+
+    def open_mods(self):
+        if self.report and self.report.mods_folder:
+            self.check_mods.emit(self.report.mods_folder)
+
+    def copy(self):
+        if self.report:
+            QApplication.clipboard().setText(self.report.as_text())
+            self.status.setText("Report copied to the clipboard.")
+
+    def save(self):
+        if not self.report or self.busy:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Save report", "minecraft-diagnosis.txt", "Text (*.txt)"
+        )
+        if filename:
+            try:
+                Path(filename).write_text(self.report.as_text() + "\n", encoding="utf-8")
+            except OSError as error:
+                self.status.setText(f"Could not save the report. {error}")
+            else:
+                self.status.setText(f"Saved {Path(filename).name}")
+
+    def search_issues(self):
+        if not self.report or not self.report.search:
+            return
+        query, accepted = QInputDialog.getText(
+            self,
+            "Search GitHub issues",
+            "Review the search terms before opening GitHub in your browser.",
+            text=self.report.search,
+        )
+        if accepted and query.strip():
+            url = "https://github.com/search?" + urlencode({"type": "issues", "q": query.strip()})
+            if not QDesktopServices.openUrl(QUrl(url)):
+                self.status.setText("Could not open the browser.")
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if not self.busy and len(urls) == 1 and urls[0].isLocalFile():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if not self.busy and len(urls) == 1 and urls[0].isLocalFile():
+            self.scan_path(Path(urls[0].toLocalFile()))
+            event.acceptProposedAction()
+
+
 class CrashDetector(QWidget):
-    mod_scan_result = pyqtSignal(str)
-
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Minecraft Crash Detector")
-        self.setGeometry(100, 100, 950, 700)
+        mark = artwork(36, logo=True)
+        self.setWindowIcon(QIcon(mark))
+        self.resize(940, 690)
+        self.setMinimumSize(660, 510)
+        self.setStyleSheet(STYLE)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 22, 28, 18)
+        layout.setSpacing(14)
 
-        layout = QVBoxLayout()
+        header = QHBoxLayout()
+        icon = label()
+        icon.setPixmap(mark)
+        header.addWidget(icon)
+        header.addWidget(label("Minecraft Crash Detector", "brand"))
+        header.addStretch()
+        self.last_backup = None
+        header.addWidget(button("Restore backup", self.restore_files))
+        header.addWidget(button("Auto Fix", self.auto_fix, "primary"))
+        layout.addLayout(header)
+
         self.tabs = QTabWidget()
-        self.log_tab = QWidget()
-        self.mods_tab = QWidget()
-        self.tabs.addTab(self.log_tab, "Crash Log Scanner")
-        self.tabs.addTab(self.mods_tab, "Mod Compatibility Checker")
-
-        self.setup_log_tab()
-        self.setup_mods_tab()
+        self.log_tab = ScanPage()
+        self.mods_tab = ScanPage(mods=True)
+        self.tabs.addTab(self.log_tab, "Crash analysis")
+        self.tabs.addTab(self.mods_tab, "Mod checker")
+        self.log_tab.check_mods.connect(self.check_instance)
         layout.addWidget(self.tabs)
-        self.setLayout(layout)
+        for key, method in [
+            (QKeySequence.Open, "pick_file"),
+            (QKeySequence.Paste, "paste"),
+            (QKeySequence.Save, "save"),
+        ]:
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.activated.connect(
+                lambda name=method: getattr(self.tabs.currentWidget(), name)()
+            )
 
-        self.mod_scan_result.connect(self.update_mod_output)
+    def ready_for_repair(self):
+        if self.log_tab.busy or self.mods_tab.busy:
+            self.tabs.currentWidget().status.setText("Wait for the current scan to finish.")
+            return False
+        return True
 
-    def setup_log_tab(self):
-        layout = QVBoxLayout()
-        path_layout = QHBoxLayout()
-        self.folder_input = QLineEdit()
-        browse_btn = QPushButton("Browse Folder")
-        browse_btn.clicked.connect(self.browse_folder)
-        path_layout.addWidget(QLabel("Minecraft Folder:"))
-        path_layout.addWidget(self.folder_input)
-        path_layout.addWidget(browse_btn)
-
-        scan_btn = QPushButton("Scan latest.log")
-        scan_btn.clicked.connect(self.scan_log)
-
-        self.output = QTextEdit()
-        self.output.setReadOnly(True)
-        self.output.setStyleSheet("background-color: #111; color: #0f0; font-family: Consolas;")
-
-        layout.addLayout(path_layout)
-        layout.addWidget(scan_btn)
-        layout.addWidget(self.output)
-        self.log_tab.setLayout(layout)
-
-    def browse_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select Minecraft Folder")
-        if folder:
-            self.folder_input.setText(folder)
-
-    def scan_log(self):
-        try:
-            path = os.path.join(self.folder_input.text(), "logs", "latest.log")
-            if not os.path.exists(path):
-                self.output.setText("❌ latest.log not found!")
+    def auto_fix(self):
+        if not self.ready_for_repair():
+            return
+        page = self.tabs.currentWidget()
+        folder = page.report.mods_folder if page.report else None
+        if not folder:
+            choice = QFileDialog.getExistingDirectory(
+                self, "Choose mods folder or instance", str(page.folder)
+            )
+            if not choice:
                 return
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                log = f.read()
-            result = self.analyze_log(log)
-            self.output.setText(result)
-            self.output.moveCursor(QTextCursor.Start)
-        except Exception as e:
-            self.output.setText(f"❌ Error analyzing log:\n{e}\n{traceback.format_exc()}")
+            folder = Path(choice)
+        log = self.log_tab.report
+        facts = (
+            dict(log.facts) if log and (page is self.log_tab or log.mods_folder == folder) else {}
+        )
+        loader = facts.get("Loader", "").partition(" ")[0].lower()
+        self.show_repair(RepairDialog(self, folder, facts.get("Minecraft", ""), loader))
 
-    def analyze_log(self, log):
-        report = []
-        suggestions = []
-        suspected_mods = set()
-
-        mods_dir = os.path.join(self.folder_input.text(), "mods")
-        actual_mods = set()
-        mod_jar_map = {}
-
-        if os.path.exists(mods_dir):
-            for f in os.listdir(mods_dir):
-                if f.endswith(".jar"):
-                    modname = f.lower().split("-")[0].replace(".jar", "")
-                    actual_mods.add(modname)
-                    mod_jar_map[modname] = os.path.join(mods_dir, f)
-
-        lines = log.splitlines()
-
-        for pattern, fix in CRASH_FIX_PATTERNS.items():
-            if pattern in log:
-                mod_hits = []
-                if pattern == "ClassNotFoundException":
-                    missing_classes = re.findall(r'ClassNotFoundException: ([\\w\\.]+)', log)
-                    for cls in missing_classes:
-                        class_path = cls.replace('.', '/')
-                        for modname, jar_path in mod_jar_map.items():
-                            try:
-                                with zipfile.ZipFile(jar_path, 'r') as z:
-                                    if any(class_path in entry for entry in z.namelist()):
-                                        mod_hits.append(modname)
-                                        break
-                            except:
-                                continue
-                if not mod_hits:
-                    for i, line in enumerate(lines):
-                        if pattern in line:
-                            context = "\n".join(lines[max(0, i - 10):i + 10])
-                            matches = re.findall(r'at ((?:[a-zA-Z0-9_]+\\.)+[A-Za-z0-9_]+)', context)
-                            for match in matches:
-                                for part in match.split('.'):
-                                    if part.lower() in actual_mods:
-                                        mod_hits.append(part.lower())
-
-                suspects = sorted(set(mod_hits))
-                mods_str = ", ".join(suspects) if suspects else "unknown"
-                report.append(f"❌ {pattern} caused by: {mods_str}\n→ {fix}")
-                suggestions.append(fix)
-                suspected_mods.update(suspects)
-
-        fail_matches = re.findall(r'Failed to load mod: (\\w+)', log)
-        for mod in fail_matches:
-            if mod.lower() in actual_mods:
-                suspected_mods.add(mod.lower())
-                fix = conflict_engine.get_fix(mod.lower())
-                if fix:
-                    suggestions.append(f"→ {fix}")
-
-        crash_lines = re.findall(r'java\\.[^\\n]+', log)
-        ai_suggestions = []
-        for line in crash_lines[:2]:
-            suggestion = ai_engine.search_crash_issue(line.strip())
-            if suggestion:
-                ai_suggestions.append(f"🤖 AI Suggestion: {suggestion}")
-
-        report.append("\n🔍 Suspected Mods:")
-        if suspected_mods:
-            for mod in sorted(suspected_mods):
-                report.append(f"- {mod}")
-        else:
-            report.append("✓ No direct suspects found.")
-
-        if suggestions:
-            report.append("\n💡 Suggested Fixes:")
-            for fix in set(suggestions):
-                report.append(f"→ {fix}")
-
-        if ai_suggestions:
-            report.append("\n🧠 AI-Powered Suggestions:")
-            report.extend(ai_suggestions)
-
-        return "\n".join(report)
-
-    def setup_mods_tab(self):
-        layout = QVBoxLayout()
-        scan_mods_btn = QPushButton("Check Mod Info")
-        scan_mods_btn.clicked.connect(self.scan_mods)
-        self.mod_output = QTextEdit()
-        self.mod_output.setReadOnly(True)
-        self.mod_output.setStyleSheet("background-color: #111; color: #0f0; font-family: Consolas;")
-        layout.addWidget(scan_mods_btn)
-        layout.addWidget(self.mod_output)
-        self.mods_tab.setLayout(layout)
-
-    def update_mod_output(self, text):
-        self.mod_output.setText(text)
-
-    def scan_mods(self):
-        self.mod_output.setText("⏳ Scanning mods...")
-        thread = threading.Thread(target=self._scan_mods_thread)
-        thread.start()
-
-    def _scan_mods_thread(self):
+    def restore_files(self):
+        if not self.ready_for_repair():
+            return
+        page = self.tabs.currentWidget()
+        folder = (page.report.mods_folder if page.report else None) or page.folder
+        start = self.last_backup or folder.parent / BACKUPS
+        selected, _ = QFileDialog.getOpenFileName(
+            self, "Choose a dated backup manifest", str(start), "Backup (manifest.json)"
+        )
+        if not selected:
+            return
         try:
-            mods_path = os.path.join(self.folder_input.text(), "mods")
-            if not os.path.exists(mods_path):
-                self.mod_scan_result.emit("❌ mods folder not found!")
-                return
+            restore = read_restore(Path(selected).parent)
+        except (OSError, ValueError, TypeError) as error:
+            warning = QMessageBox(self)
+            warning.setTextFormat(Qt.PlainText)
+            warning.setWindowTitle("Cannot restore backup")
+            warning.setText(str(error))
+            warning.exec_()
+            return
+        self.show_repair(RepairDialog(self, restore.folder, restore=restore))
 
-            results = []
-            for modfile in os.listdir(mods_path):
-                if not modfile.endswith(".jar"):
-                    continue
-                mod_name = modfile.lower().split("-")[0].replace(".jar", "")
-                fix = conflict_engine.get_fix(mod_name)
-                if fix:
-                    results.append(f"{mod_name} ⚠️ {fix}")
-                else:
-                    results.append(f"{mod_name} ✅ No conflict found")
+    def show_repair(self, dialog):
+        dialog.exec_()
+        if dialog.changed:
+            self.last_backup = dialog.backup
+            self.check_instance(dialog.changed)
+        dialog.deleteLater()
 
-            self.mod_scan_result.emit("📦 Mod Compatibility Check:\n" + "\n".join(results))
-        except Exception as e:
-            self.mod_scan_result.emit(f"❌ Error scanning mods:\n{str(e)}\n{traceback.format_exc()}")
+    def check_instance(self, folder):
+        self.tabs.setCurrentWidget(self.mods_tab)
+        self.mods_tab.scan_path(folder)
 
-# --- App Entry Point ---
+
 if __name__ == "__main__":
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     window = CrashDetector()
     window.show()
+    if len(sys.argv) == 2:
+        window.log_tab.scan_path(Path(sys.argv[1]))
     sys.exit(app.exec_())

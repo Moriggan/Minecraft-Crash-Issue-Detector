@@ -1,0 +1,10 @@
+__pycache__/
+.venv/
+venv/
+.cache/
+.ruff_cache/
+.pytest_cache/
+build/
+dist/
+*.log
+crash-reports/
