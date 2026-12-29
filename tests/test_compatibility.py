@@ -117,6 +117,18 @@ class CompatibilityTests(unittest.TestCase):
             self.assertNotIn("entrypoints", json.loads(jar.read("fabric.mod.json")))
         self.assert_reversible(plan)
 
+    def test_generate_cannot_remove_last_fabric_resource_loader(self):
+        tag_pair(self.folder, "fabric")
+        (self.folder / "resources.jar").write_bytes(fabric("fabric-resource-loader-v0"))
+        (self.folder / "other.jar").write_bytes(
+            fabric("other", breaks={"fabric-resource-loader-v0": "*"})
+        )
+        plan = self.preview(loader="fabric")
+        self.assertEqual([c.kind for c in plan.changes], ["Generate", "Disable"])
+        with self.assertRaisesRegex(ValueError, "Fabric API"):
+            apply_plan(plan, plan.changes, confirmed=True)
+        self.assertEqual(snapshot(self.folder)[0], plan.snapshot)
+
     def test_existing_empty_tag_and_unknown_format_are_respected(self):
         tag_pair(self.folder)
         self.assertFalse(self.preview(game="1.20.4").changes)

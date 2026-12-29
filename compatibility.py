@@ -13,6 +13,7 @@ SODIUM = "AANobbMI"
 CONTINUITY = "1IjD5062"
 INDIUM = "Orvt0mRa"
 FABRIC_API = "P7dR8mSH"
+FABRIC_RESOURCES = frozenset({"fabric-resource-loader-v0", "fabric-api"})
 
 
 @dataclass(frozen=True)
@@ -220,7 +221,7 @@ def proposals(plan, client, mods, known):
     active = {key: name for key, name in owners.items() if name in eligible}
     if client:
         yield from _indium(plan, client, eligible, active, known)
-    if plan.loader == "fabric" and not ({"fabric-resource-loader-v0", "fabric-api"} & known.keys()):
+    if plan.loader == "fabric" and not (FABRIC_RESOURCES & known.keys()):
         return
     for members, reason, patch in data_patches(
         plan.folder, plan.game, plan.loader, mods, plan.notes

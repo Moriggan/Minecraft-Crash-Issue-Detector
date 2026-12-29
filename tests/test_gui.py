@@ -31,7 +31,9 @@ class WindowTests(unittest.TestCase):
         self.page = self.window.log_tab
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.folder = Path(directory.name)
+        # Backups are siblings of the selected folder. Keep both inside the fixture.
+        self.folder = Path(directory.name) / "instance"
+        self.folder.mkdir()
 
     def wait_for_scan(self, page):
         deadline = time.monotonic() + 5

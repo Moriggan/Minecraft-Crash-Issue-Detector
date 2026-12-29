@@ -126,7 +126,19 @@ def _move(source: Path, target: Path):
         os.rename(source, target)  # On Windows this fails if target exists.
     else:
         os.link(source, target)
-        source.unlink()
+        try:
+            source.unlink()
+        except OSError as error:
+            # The caller records only completed moves. Undo this partial move here.
+            try:
+                if not source.samefile(target):
+                    raise ValueError("Destination changed during move.")
+                target.unlink()
+            except (OSError, ValueError) as cleanup:
+                raise RuntimeError(
+                    f"Partial move needs attention. Keep {source} and {target}. {cleanup}"
+                ) from error
+            raise
 
 
 def _switch(folder, work, current, desired):
@@ -157,12 +169,15 @@ def _switch(folder, work, current, desired):
                 if digest(moved) != expected:
                     raise ValueError("File changed during rollback.")
                 _move(moved, original)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError):
                 failed.append(moved.name)
         if failed:
             raise RuntimeError(
                 f"Rollback needs attention for {', '.join(failed)}. Keep {work.parent}."
             ) from error
+        if isinstance(error, RuntimeError):
+            # An incomplete move still needs recovery even if earlier moves rolled back.
+            raise
         raise ValueError(f"Changes rolled back. {error}") from error
 
 
@@ -211,6 +226,9 @@ def apply_plan(
                     _copy(originals / change.old, stage / change.target, after[change.target])
             progress("Checking staged mod IDs, dependencies and target files…")
             validate_staged(plan, selected, stage)
+            # Staging can take minutes. Recheck the full backup before touching live JARs.
+            if snapshot(originals)[0] != plan.snapshot:
+                raise ValueError("Backup verification failed after staging. No mods changed.")
             _check_unchanged(plan)
             check_selection(plan, selected)
             _record(session, "applying")

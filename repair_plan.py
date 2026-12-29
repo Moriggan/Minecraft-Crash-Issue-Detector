@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from compatibility import Compatibility, proposals
+from compatibility import FABRIC_RESOURCES, Compatibility, proposals
 from mod_scan import BUILTINS, Descriptor, inspect_jar, mod_directory, scan_mods
 from modrinth import Modrinth, Package, digest, jar_name
 from version_rules import matches, numeric
@@ -347,22 +347,23 @@ def _online_actions(plan, scan, mods, disabled, client):
             continue
         for (owner, dep), ranges in meta.needs.items():
             if dep in known:
+                # A replacement must also keep peers whose requirements are met today.
+                targets = (
+                    {filename} if dep == "minecraft" else scan.owners.get(dep, set()) - disabled
+                )
+                target = next(iter(targets)) if len(targets) == 1 else None
+                if dep != "minecraft" and target in plan.installed:
+                    ranges_by_project[plan.installed[target]["project_id"]].append(ranges)
                 satisfied = matches(known[dep], ranges)
                 if satisfied is None:
                     plan.notes.append(
                         f"Check {owner} → {dep} {' or '.join(ranges)} manually. Version not comparable."
                     )
                 elif not satisfied:
-                    targets = (
-                        {filename} if dep == "minecraft" else scan.owners.get(dep, set()) - disabled
-                    )
-                    target = next(iter(targets)) if len(targets) == 1 else None
                     reason = f"{owner} requires {dep} {' or '.join(ranges)} (found {known[dep]})."
                     if target in plan.installed:
                         pid = plan.installed[target]["project_id"]
                         forces[pid] = reason
-                        if dep != "minecraft":
-                            ranges_by_project[pid].append(ranges)
                     else:
                         plan.notes.append(reason + " No unique project match.")
             elif dep in FABRIC_MODULES and plan.loader == "fabric" and "fabric-api" not in known:
@@ -568,14 +569,25 @@ def validate_staged(plan: Plan, changes: list[Change], stage: Path):
 
     before, after = _versions(original, plan.game), _versions(final, plan.game)
     for change in changes:
-        if change.compatibility:
-            for (_, dep), spec in final[change.target].needs.items():
-                if dep not in BUILTINS and (
-                    dep not in after or matches(after[dep], spec) is not True
-                ):
-                    raise ValueError(
-                        f"Cannot verify {dep} for {change.target}. Check the required libraries."
-                    )
+        if not change.payload:
+            continue
+        if (
+            change.compatibility
+            and change.compatibility.generated
+            and plan.loader == "fabric"
+            and not FABRIC_RESOURCES.intersection(after)
+        ):
+            raise ValueError("Keep Fabric API or its resource loader for generated patches.")
+        # Catalog dependency links can omit requirements declared by the actual JAR.
+        for (_, dep), spec in final[change.target].needs.items():
+            if dep in BUILTINS:
+                continue
+            if dep not in after or (
+                change.compatibility and matches(after[dep], spec) is not True
+            ):
+                raise ValueError(
+                    f"Cannot verify {dep} for {change.target}. Check the required libraries."
+                )
     existing = violations(original, plan.game)
     for pair, problem in violations(final, plan.game).items():
         if pair not in existing or updated_ids.intersection(pair):

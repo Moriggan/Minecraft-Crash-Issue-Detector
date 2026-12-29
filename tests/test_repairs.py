@@ -104,6 +104,108 @@ class RepairTests(unittest.TestCase):
         self.api.add("library", "2.0", "dependency.jar", fabric("lib", "2.0"))
         return make_plan(self.mods, "1.20.1", "fabric", self.api)
 
+    def test_update_cannot_introduce_unlisted_missing_dependency(self):
+        self.install("app", "app.jar", fabric("app"), game="1.19.2")
+        self.api.add("app", "2", "new.jar", fabric("app", "2", depends={"helper": "*"}))
+        plan = make_plan(self.mods, "1.20.1", "fabric", self.api)
+        self.assertEqual([c.kind for c in plan.changes], ["Update"])
+        with self.assertRaisesRegex(ValueError, "Cannot verify helper"):
+            apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    def test_install_checks_dependencies_inside_download(self):
+        self.install("app", "app.jar", fabric("app"), links=[("required", "library", None)])
+        self.api.add("library", "3", "new.jar", fabric("lib", "3", depends={"helper": "*"}))
+        plan = make_plan(self.mods, "1.20.1", "fabric", self.api)
+        self.assertEqual([c.kind for c in plan.changes], ["Install"])
+        with self.assertRaisesRegex(ValueError, "Cannot verify helper"):
+            apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    def test_update_keeps_already_satisfied_peer_ranges(self):
+        self.install("one", "one.jar", fabric("one", depends={"lib": ">=2"}))
+        self.install("two", "two.jar", fabric("two", depends={"lib": "<3"}))
+        self.install("lib", "lib.jar", fabric("lib"))
+        self.api.add("lib", "3", "too-new.jar", fabric("lib", "3"))
+        self.api.add("lib", "2", "fits.jar", fabric("lib", "2"))
+        plan = make_plan(self.mods, "1.20.1", "fabric", self.api)
+        self.assertEqual([c.target for c in plan.changes], ["fits.jar"])
+        backup = apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        restore_backup(read_restore(backup), confirmed=True)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    def test_corruption_during_staging_stops_before_swap(self):
+        self.install("app", "app.jar", fabric("app"), game="1.19.2")
+        self.api.add("app", "2", "new.jar", fabric("app", "2"))
+        plan = make_plan(self.mods, "1.20.1", "fabric", self.api)
+        download = self.api.download
+
+        def damage_backup(package, target):
+            download(package, target)
+            original = next((self.root / BACKUPS).glob("*/originals/app.jar"))
+            original.write_bytes(b"damaged")
+
+        with patch.object(self.api, "download", damage_backup), self.assertRaisesRegex(
+            ValueError, "Backup verification"
+        ):
+            apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    @unittest.skipIf(repairs.os.name == "nt", "Windows uses a single rename")
+    def test_failed_unlink_after_publish_does_not_leave_extra_mod(self):
+        plan = self.sample()
+        unlink = Path.unlink
+
+        def fail_unlink(path, *args, **kwargs):
+            if path.name == "dependency.jar" and path.parent.name == "staged":
+                raise PermissionError("unable to unlink staging file")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail_unlink), self.assertRaisesRegex(
+            ValueError, "rolled back"
+        ):
+            apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    @unittest.skipIf(repairs.os.name == "nt", "Windows uses a single rename")
+    def test_failed_partial_move_cleanup_preserves_recovery_manifest(self):
+        plan = self.sample()
+        unlink = Path.unlink
+
+        def fail_both(path, *args, **kwargs):
+            if path.name == "dependency.jar":
+                raise PermissionError("locked")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail_both), self.assertRaisesRegex(
+            RuntimeError, "needs attention"
+        ):
+            apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        backup = next((self.root / BACKUPS).glob("*/manifest.json")).parent
+        self.assertEqual(read_restore(backup).state, "applying")
+        restore_backup(read_restore(backup), confirmed=True)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
+    def test_failed_restore_can_be_retried(self):
+        self.install("app", "old.jar", fabric("app"), game="1.19.2")
+        self.api.add("app", "2", "new.jar", fabric("app", "2"))
+        plan = make_plan(self.mods, "1.20.1", "fabric", self.api)
+        backup = apply_plan(plan, plan.changes, confirmed=True, client=self.api)
+        applied = snapshot(self.mods)[0]
+        move = repairs._move
+
+        def fail_restore(src, dst):
+            if dst == self.mods / "old.jar":
+                raise PermissionError("locked")
+            move(src, dst)
+
+        with patch("repairs._move", fail_restore), self.assertRaisesRegex(ValueError, "rolled back"):
+            restore_backup(read_restore(backup), confirmed=True)
+        self.assertEqual(snapshot(self.mods)[0], applied)
+        self.assertEqual(read_restore(backup).state, "applied")
+        restore_backup(read_restore(backup), confirmed=True)
+        self.assertEqual(snapshot(self.mods)[0], plan.snapshot)
+
     def test_no_confirmation_no_writes_or_downloads(self):
         plan = self.sample()
         with self.assertRaisesRegex(ValueError, "Confirm"):
