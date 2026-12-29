@@ -176,9 +176,9 @@ def apply_plan(
         progress("Verifying the preview and available disk space…")
         _check_unchanged(plan)
         before = {c.old: plan.snapshot[c.old] for c in selected if c.old}
-        after = {c.target: c.package.sha512 if c.package else before[c.old] for c in selected}
+        after = {c.target: c.payload.sha512 if c.payload else before[c.old] for c in selected}
         extra = sum(
-            c.package.size if c.package else (plan.folder / c.old).stat().st_size for c in selected
+            c.payload.size if c.payload else (plan.folder / c.old).stat().st_size for c in selected
         )
         if shutil.disk_usage(root).free < plan.size + extra + 1024 * 1024:
             raise ValueError(
@@ -197,15 +197,19 @@ def apply_plan(
         work = Path(tempfile.mkdtemp(dir=backup, prefix="transaction-"))
         stage = work / "staged"
         stage.mkdir()
-        client = client or Modrinth()
         try:
             for change in selected:
-                if change.package:
+                if change.compatibility and change.compatibility.generated:
+                    progress(f"Generating {change.target}…")
+                    with (stage / change.target).open("xb") as stream:
+                        stream.write(change.compatibility.generated.content)
+                elif change.package:
+                    client = client or Modrinth()
                     progress(f"Downloading and verifying {change.target}…")
                     client.download(change.package, stage / change.target)
                 else:
                     _copy(originals / change.old, stage / change.target, after[change.target])
-            progress("Checking downloaded mod IDs, dependencies and target files…")
+            progress("Checking staged mod IDs, dependencies and target files…")
             validate_staged(plan, selected, stage)
             _check_unchanged(plan)
             check_selection(plan, selected)

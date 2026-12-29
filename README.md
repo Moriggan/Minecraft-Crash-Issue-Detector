@@ -26,10 +26,29 @@ The checker covers common numeric Fabric predicates, Maven intervals and one lev
 
 1. Close Minecraft and back up your worlds. Open **Auto Fix**. Choose a client instance or its `mods` folder and confirm the game release and loader. When a crash report identifies them, these fields are filled in for you.
 2. Choose **Preview fixes**. With online matching enabled, this sends JAR SHA-512 hashes, project IDs, the Minecraft version and loader to [Modrinth](https://docs.modrinth.com/api/operations/versionsfromhashes/). The app never uploads JAR contents, file paths or logs. Uncheck Modrinth for an offline review of local conflicts and duplicates.
-3. Review the files and reasons. Select only the changes you want. Disable actions start unchecked. Changing the list clears approval. Confirm that Minecraft is closed, then choose **Back up and apply**.
+3. Review the files and reasons. Select only the changes you want. **Disable** and **Generate** start unchecked. Changing the list clears approval. Confirm that Minecraft is closed, then choose **Back up and apply**.
 4. Test the result with a copy of your world. The app rescans the mods folder after you close the repair dialog.
 
-### Which changes are proposed?
+### Keep both mods enabled
+
+Leave **Find and generate compatibility patches** checked in Auto Fix. **Preview fixes** groups supported options by the names of the installed JARs, before any option to disable a mod. Choose one solution per conflict. If you update another member of the pair, preview again before applying the patch.
+
+| Option | What the app checks | What changes |
+| --- | --- | --- |
+| **Match** | A loader declaration blocks a version range or a Modrinth incompatibility names the installed build. The target JAR must match a known project by hash. | Replaces the affected version with a stable release for the selected game and loader, checking known constraints and the downloaded mod's actual metadata. The replacement may be older. |
+| **Bridge** | The current rule recognizes Fabric Sodium 0.5.x and Continuity with Fabric API. All three must have recognized hashes. | Adds [Indium](https://modrinth.com/mod/indium) only when a matching stable release explicitly requires the exact installed Sodium build. |
+| **Generate** | Local recipe data shows a missing equivalent item tag or two simple recipes competing for one item. | Adds a separate, removable `mcd_compat_*.jar` with only data and loader metadata. Both original JARs stay untouched. |
+
+**Match** and **Bridge** use Modrinth. **Generate** also works offline. The preview builds the data in memory. Auto Fix writes the selected patch only after approval and a verified JAR backup. You can undo it with **Restore backup**.
+
+Local generation supports Minecraft 1.20, 1.20.1, 1.21 and 1.21.1 for Forge and Fabric, and 1.21 and 1.21.1 for NeoForge. Fabric needs Fabric API or its resource loader module. Each generated JAR targets the selected game version. Restore it before upgrading your instance or removing either source mod, then scan again.
+
+- A tag fix links an undefined item tag, such as `#c:tin_ingots`, to a single equivalent source, such as `#forge:ingots/tin`. It supports conventional ingot, nugget, dust, plate and gem names. Existing target tags and ambiguous providers are skipped.
+- A recipe fix adds stonecutter choices when two mods have different outputs for the same single item in simple crafting recipes. It keeps the original crafting recipes and output counts. Review the effect on game balance. Custom serializers, conditional recipes and overridden recipe paths are skipped.
+
+The app reads top-level JAR data. World data packs, server rules, runtime scripts and mod settings can change how recipes behave. These suggestions cannot establish that a conflict caused a crash. Auto Fix never rewrites Java classes, removes loader conflict declarations or generates mixins. Some conflicts require a mod author to change code. Test with a copy of your world.
+
+### Other changes
 
 - **Install** adds missing required projects from Modrinth dependency links or a small set of known library IDs. The planner follows required projects of new releases and respects explicit version pins. It skips optional dependencies.
 - **Update** replaces a hash-identified mod when its game version, loader or a supported dependency requirement is incompatible. It looks for a [listed stable release](https://docs.modrinth.com/api/operations/getprojectversions/) for the selected game and loader. Matching builds can be older than your current version. The app never replaces an unmatched file by filename alone.

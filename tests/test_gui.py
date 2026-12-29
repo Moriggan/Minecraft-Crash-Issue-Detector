@@ -12,6 +12,7 @@ from PyQt5.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt5.QtGui import QDragEnterEvent, QDropEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
+from test_compatibility import tag_pair
 
 from crash_analyzer import CrashDetector
 from repair_dialog import RepairDialog
@@ -38,6 +39,33 @@ class WindowTests(unittest.TestCase):
             QTest.qWait(10)
         self.assertFalse(page.busy)
         self.assertTrue(page.pages.isEnabled())
+
+    def test_generate_is_opt_in_and_rechecks_approval(self):
+        tag_pair(self.folder)
+        dialog = RepairDialog(self.window, self.folder, "1.20.1", "forge")
+        dialog.show()
+        self.addCleanup(dialog.close)
+        dialog.online.setChecked(False)
+        self.assertTrue(dialog.compatibility.isChecked())
+        dialog.action.click()
+        self.wait_for_scan(dialog)
+        ((box, change),) = dialog.boxes
+        self.assertEqual(box.text(), "Generate")
+        self.assertFalse(dialog.selected())
+        self.assertFalse(dialog.action.isEnabled())
+        box.click()
+        dialog.approve.click()
+        self.assertTrue(dialog.action.isEnabled())
+        box.click()
+        self.assertFalse(dialog.approve.isChecked())
+        self.assertFalse(dialog.action.isEnabled())
+        self.assertFalse((self.folder / change.target).exists())
+        box.click()
+        dialog.approve.click()
+        dialog.action.click()
+        self.wait_for_scan(dialog)
+        self.assertTrue((self.folder / change.target).is_file())
+        self.assertTrue((dialog.backup / "originals" / "ore.jar").is_file())
 
     def test_paste_copy_save_and_escape(self):
         with patch("crash_analyzer.QApplication.clipboard") as clipboard:

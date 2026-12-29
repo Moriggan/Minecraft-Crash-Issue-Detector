@@ -62,7 +62,7 @@ class RepairDialog(QDialog):
         self.busy = False
         self.boxes = []
         self.setWindowTitle("Restore backup" if restore else "Auto Fix")
-        self.resize(800, 600)
+        self.resize(840, 650)
         self.setMinimumSize(680, 510)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(26, 22, 26, 20)
@@ -133,7 +133,15 @@ class RepairDialog(QDialog):
         layout.addWidget(self.online)
         layout.addWidget(
             _text(
-                "Online preview sends JAR hashes, game version, loader and project IDs to Modrinth. Logs and local paths stay on this computer. Uncheck for offline duplicate and conflict checks."
+                "Online preview sends JAR hashes, game version, loader and project IDs to Modrinth. Logs and local paths stay on this computer."
+            )
+        )
+        self.compatibility = QCheckBox("Find and generate compatibility patches")
+        self.compatibility.setChecked(True)
+        layout.addWidget(self.compatibility)
+        layout.addWidget(
+            _text(
+                "Look for compatible versions and add-ons. For supported recipe and item tag conflicts, create a separate data-only JAR. Auto Fix leaves Java code and mixins untouched."
             )
         )
         layout.addWidget(
@@ -182,7 +190,12 @@ class RepairDialog(QDialog):
                 return
             client = Modrinth() if self.online.isChecked() else None
             task = partial(
-                make_plan, self.folder, self.game.text().strip(), self.loader.currentData(), client
+                make_plan,
+                self.folder,
+                self.game.text().strip(),
+                self.loader.currentData(),
+                client,
+                compatibility=self.compatibility.isChecked(),
             )
             self.run(
                 task,
@@ -240,20 +253,32 @@ class RepairDialog(QDialog):
         self.heading.setText("Review fixes" if plan.changes else "No automatic fixes found")
         self.location.setText(f"Minecraft {plan.game}  ·  {plan.loader}  ·  {plan.folder}")
         layout = self.review_page()
+        pair_count = sum(c.compatibility is not None for c in plan.changes)
+        if pair_count:
+            layout.addWidget(_text("Compatibility patches", "badge"))
         for change in plan.changes:
+            if pair_count and not change.compatibility:
+                layout.addWidget(_text("Other options", "badge"))
+                pair_count = 0
             row = QHBoxLayout()
             row.setSpacing(10)
             check = QCheckBox(change.kind)
             check.setMinimumWidth(95)
-            check.setChecked(change.kind != "Disable")
+            check.setChecked(change.kind not in {"Disable", "Generate"})
             self.boxes.append((check, change))
             check.toggled.connect(self.invalidate_approval)
             row.addWidget(check, alignment=Qt.AlignTop)
             details = QVBoxLayout()
-            details.addWidget(_text(change.label, "filename"))
+            if change.compatibility:
+                details.addWidget(_text("  +  ".join(change.compatibility.members), "filename"))
+                details.addWidget(_text(change.label))
+            else:
+                details.addWidget(_text(change.label, "filename"))
             reason = change.reason
             if change.package:
                 reason += f"   Modrinth {change.package.project}  ·  {_mib(change.package.size)}"
+            elif change.compatibility:
+                reason += "   Generated locally without a download."
             details.addWidget(_text(reason))
             row.addLayout(details, 1)
             layout.addLayout(row)
@@ -304,7 +329,11 @@ class RepairDialog(QDialog):
             try:
                 check_selection(self.plan, selected)
             except ValueError as error:
-                self.status.setText(str(error) if self.plan.changes else "No files changed.")
+                self.status.setText(
+                    ("Select the changes you want to apply." if not selected else str(error))
+                    if self.plan.changes
+                    else "No files changed."
+                )
             else:
                 size = sum(c.package.size for c in selected if c.package)
                 self.status.setText(

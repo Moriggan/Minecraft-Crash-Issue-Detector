@@ -9,6 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from compatibility import Compatibility, proposals
 from mod_scan import BUILTINS, Descriptor, inspect_jar, mod_directory, scan_mods
 from modrinth import Modrinth, Package, digest, jar_name
 from version_rules import matches, numeric
@@ -64,13 +65,24 @@ class Change:
     package: Package | None
     reason: str
     expected_ids: frozenset[str] = frozenset()
+    compatibility: Compatibility | None = None
+
+    @property
+    def payload(self):
+        if self.compatibility and self.compatibility.generated:
+            return self.compatibility.generated
+        return self.package
 
     @property
     def target(self):
-        return self.package.name if self.package else self.old + ".disabled"
+        return self.payload.name if self.payload else self.old + ".disabled"
 
     @property
     def kind(self):
+        if self.compatibility:
+            if self.compatibility.generated:
+                return "Generate"
+            return "Match" if self.old else "Bridge"
         return "Disable" if not self.package else ("Update" if self.old else "Install")
 
     @property
@@ -239,7 +251,14 @@ def _local_actions(plan, scan, mods):
     return disabled
 
 
-def make_plan(path: Path, game: str, loader: str, client: Modrinth | None = None) -> Plan:
+def make_plan(
+    path: Path,
+    game: str,
+    loader: str,
+    client: Modrinth | None = None,
+    *,
+    compatibility: bool = True,
+) -> Plan:
     if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){1,3}", game) or loader not in LOADERS:
         raise ValueError("Confirm the Minecraft release number and loader first.")
     folder = mod_directory(path).absolute()
@@ -259,6 +278,18 @@ def make_plan(path: Path, game: str, loader: str, client: Modrinth | None = None
         plan.notes.append(
             "Offline mode. Enable Modrinth to look for downloads and version replacements."
         )
+    if compatibility:
+        for proposal in proposals(plan, client, mods, _versions(mods, game)):
+            # Keep a manual disable fallback, but never allow both choices together.
+            change = Change(
+                proposal.old,
+                proposal.package,
+                proposal.reason,
+                frozenset({proposal.mod_id}),
+                proposal.evidence,
+            )
+            plan.changes.append(change)
+        plan.changes.sort(key=lambda c: 0 if c.compatibility else 1)
     plan.notes = list(dict.fromkeys(plan.notes))
     return plan
 
@@ -438,9 +469,15 @@ def check_selection(plan: Plan, changes: list[Change]):
     targets = set()
     retained = {name.casefold() for name in plan.snapshot if name not in replaced}
     for change in changes:
+        if change.compatibility and any(
+            name in replaced and name != change.old for name in change.compatibility.members
+        ):
+            raise ValueError(
+                "Keep both source mods unchanged for this patch. Apply other updates first and preview again."
+            )
         if change.old and jar_name(change.old) not in plan.snapshot:
             raise ValueError("Unknown original file. Preview again.")
-        target = jar_name(change.target, disabled=not change.package)
+        target = jar_name(change.target, disabled=not change.payload)
         if target.casefold() in targets | retained or (
             target != change.old and os.path.lexists(plan.folder / target)
         ):
@@ -457,6 +494,9 @@ def check_selection(plan: Plan, changes: list[Change]):
             change.package.validate()
             final[change.target] = plan.candidates[change.package.version_id]
     projects = {v["project_id"]: v["id"] for v in final.values()}
+    for change in changes:
+        if change.compatibility and not set(change.compatibility.projects) <= projects.keys():
+            raise ValueError("Keep the required projects installed for this compatibility patch.")
     for name, version in final.items():
         for pid, pin in _edges(version, "required"):
             if (pid not in projects or (pin and pin != projects[pid])) and (
@@ -493,10 +533,10 @@ def validate_staged(plan: Plan, changes: list[Change], stage: Path):
     }
     updated_ids = set()
     for change in changes:
-        if not change.package:
+        if not change.payload:
             continue
         path = stage / change.target
-        if regular(path).st_size != change.package.size or digest(path) != change.package.sha512:
+        if regular(path).st_size != change.payload.size or digest(path) != change.payload.sha512:
             raise ValueError(f"File verification failed for {path.name}.")
         descriptors, warnings = inspect_jar(path)
         chosen = _active(descriptors, plan.loader)
@@ -506,6 +546,14 @@ def validate_staged(plan: Plan, changes: list[Change], stage: Path):
             key for meta in inventory.descriptors.get(change.old, []) for key in meta.versions
         }
         provided = set(chosen.versions) | chosen.aliases | chosen.bundled.keys()
+        if change.compatibility:
+            for key in change.expected_ids:
+                if key not in chosen.versions or not change.compatibility.accepts(
+                    chosen.versions[key]
+                ):
+                    raise ValueError(
+                        f"The actual version in {path.name} does not match the compatibility rule."
+                    )
         if (
             not change.expected_ids <= provided
             or (previous_ids and not previous_ids & provided)
@@ -519,6 +567,15 @@ def validate_staged(plan: Plan, changes: list[Change], stage: Path):
         final[change.target] = chosen
 
     before, after = _versions(original, plan.game), _versions(final, plan.game)
+    for change in changes:
+        if change.compatibility:
+            for (_, dep), spec in final[change.target].needs.items():
+                if dep not in BUILTINS and (
+                    dep not in after or matches(after[dep], spec) is not True
+                ):
+                    raise ValueError(
+                        f"Cannot verify {dep} for {change.target}. Check the required libraries."
+                    )
     existing = violations(original, plan.game)
     for pair, problem in violations(final, plan.game).items():
         if pair not in existing or updated_ids.intersection(pair):
