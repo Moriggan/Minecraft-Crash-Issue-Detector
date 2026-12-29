@@ -1,0 +1,80 @@
+name: Windows x64 candidate
+
+on:
+  push:
+    branches: [improve/crash-diagnostics]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt "pyinstaller>=6.6,<7"
+      - name: Run unit and offscreen GUI tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -v
+      - name: Verify synthetic mod backups and restores
+        run: python .github/roundtrip.py .
+      - name: Build standalone Windows GUI
+        run: python -m PyInstaller --clean --noconfirm crash_analyzer.spec
+      - name: Check x64 GUI executable and launch the window
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/crash_analyzer.exe).Path
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($bytes, 60)
+          if ([BitConverter]::ToUInt16($bytes, 0) -ne 0x5a4d -or
+              [BitConverter]::ToUInt32($bytes, $pe) -ne 0x4550 -or
+              [BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664 -or
+              [BitConverter]::ToUInt16($bytes, $pe + 92) -ne 2) {
+            throw 'Invalid Windows x64 GUI executable'
+          }
+          $app = Start-Process -FilePath $exe -PassThru
+          try {
+            # PyInstaller one-file starts a child process that owns the window.
+            $limit = (Get-Date).AddSeconds(60)
+            do {
+              Start-Sleep -Seconds 1
+              if ($app.HasExited) { throw "Early exit: $($app.ExitCode)" }
+              $window = Get-Process -Name crash_analyzer -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -eq 'Minecraft Crash Detector' }
+            } until ($window -or (Get-Date) -gt $limit)
+            if (!$window) { throw 'Main window did not appear' }
+            Write-Host 'Minecraft Crash Detector window opened.'
+            $null = $window.CloseMainWindow()
+            if (!$app.WaitForExit(15000)) { throw 'Application failed to close' }
+            if ($app.ExitCode -ne 0) { throw "Exit code: $($app.ExitCode)" }
+          } finally {
+            if (!$app.HasExited) { $app.Kill($true) }
+          }
+      - name: Stage candidate and checksums
+        shell: pwsh
+        run: |
+          New-Item -Type Directory -Path candidate | Out-Null
+          Copy-Item dist/crash_analyzer.exe,README.md,LICENSE -Destination candidate
+          $lines = foreach ($file in 'crash_analyzer.exe','README.md','LICENSE') {
+            $hash = (Get-FileHash "candidate/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          $lines | Set-Content candidate/SHA256SUMS.txt -Encoding ascii
+          $lines | Write-Output
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Minecraft-Crash-Detector-Windows-x64
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 14
